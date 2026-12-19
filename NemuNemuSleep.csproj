@@ -11,5 +11,8 @@
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
+    <EmbeddedResource Include="docs/OpenVR-LICENSE.txt" />
+    <PackageReference Include="Unofficial.OpenVR" Version="2.0.0" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
   </ItemGroup>
 </Project>

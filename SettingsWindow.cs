@@ -8,7 +8,7 @@ using System.Windows.Threading;
 
 namespace NemuNemu;
 
-sealed record Settings(string Time = "23:30", bool Sleep = false, int Minutes = 10)
+sealed record Settings(string Time = "23:30", bool Sleep = false, int Minutes = 10, bool SteamVr = false)
 {
     static string FilePath => Path.Combine(AppContext.BaseDirectory, "settings.json");
 
@@ -25,12 +25,13 @@ sealed record Settings(string Time = "23:30", bool Sleep = false, int Minutes = 
     }
 }
 
-/// <summary>設定は時刻、ねばる分数、スリープの3つだけ。待っている間は最小化していて、閉じれば終わる。</summary>
+/// <summary>待っている間は最小化していて、閉じれば終わる。</summary>
 sealed class SettingsWindow : Window
 {
     readonly TextBox _time = new() { Width = 90, FontSize = 22, TextAlignment = TextAlignment.Center };
     readonly ComboBox _minutes = new() { Width = 90, FontSize = 18, ItemsSource = new[] { 1, 5, 10, 30 }, HorizontalContentAlignment = HorizontalAlignment.Center };
     readonly CheckBox _sleep = new() { Content = "最後に、PCも本当にスリープする", Margin = new(0, 16, 0, 0) };
+    readonly CheckBox _steamVr = new() { Content = "VRでもまぶたを表示する", Margin = new(0, 8, 0, 0) };
     readonly TextBlock _status = new() { Margin = new(0, 14, 0, 0), TextWrapping = TextWrapping.Wrap };
     readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly string? _logDir;
@@ -43,6 +44,7 @@ sealed class SettingsWindow : Window
         var s = Settings.Load();
         _time.Text = s.Time;
         _sleep.IsChecked = s.Sleep;
+        _steamVr.IsChecked = s.SteamVr;
         _minutes.SelectedItem = s.Minutes;
         if (_minutes.SelectedItem == null) _minutes.SelectedItem = 10;
         AutomationProperties.SetAutomationId(_minutes, "minutes");
@@ -79,6 +81,7 @@ sealed class SettingsWindow : Window
         root.Children.Add(row);
         root.Children.Add(row2);
         root.Children.Add(_sleep);
+        root.Children.Add(_steamVr);
         root.Children.Add(buttons);
         root.Children.Add(_status);
         Content = root;
@@ -95,7 +98,7 @@ sealed class SettingsWindow : Window
             _status.Text = "時刻は 23:30 のように入れてください";
             return null;
         }
-        new Settings(t.ToString("HH:mm"), _sleep.IsChecked == true, (int)_minutes.SelectedItem).Save();
+        new Settings(t.ToString("HH:mm"), _sleep.IsChecked == true, (int)_minutes.SelectedItem, _steamVr.IsChecked == true).Save();
         return t;
     }
 
@@ -130,7 +133,7 @@ sealed class SettingsWindow : Window
         _playing = true;
         WindowState = WindowState.Minimized;
         bool sleep = _sleep.IsChecked == true;
-        var lids = new Eyelids(_logDir, minutes);
+        var lids = new Eyelids(_logDir, minutes, useSteamVr: _steamVr.IsChecked == true);
         lids.Closed += (_, _) =>
         {
             _playing = false;
