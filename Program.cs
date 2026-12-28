@@ -26,7 +26,7 @@ static class Program
             return k >= 0 && k + 1 < args.Length && double.TryParse(args[k + 1], out var v) ? v : fallback;
         }
         string? log = i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
-        Window first = args.Contains("--now") ? new Eyelids(log, Num("--minutes", 1), Num("--fast", 1)) : new SettingsWindow(log);
+        Window first = args.Contains("--now") ? new Eyelids(log, Num("--minutes", 1), Num("--fast", 1), args.Contains("--steamvr")) : new SettingsWindow(log);
         new Application { ShutdownMode = ShutdownMode.OnMainWindowClose }.Run(first);
     }
 }
@@ -50,6 +50,8 @@ sealed class Eyelids : Window
     readonly Stopwatch _clock = Stopwatch.StartNew();
     readonly string? _logDir;
     readonly double _stretch, _fast;
+    readonly bool _useSteamVr;
+    SteamVrEyelids? _steamVr;
 
     double _phaseStart, _openedFrom, _bubbleUntil, _lastFrame, _lastLog = -1;
     double _closed;       // 0 = 開いている, 1 = 閉じている
@@ -60,11 +62,12 @@ sealed class Eyelids : Window
     /// <summary>途中でやめず、最後まで寝たか。</summary>
     public bool FellAsleep { get; private set; }
 
-    public Eyelids(string? logDir, double minutes = 1, double fast = 1)
+    public Eyelids(string? logDir, double minutes = 1, double fast = 1, bool useSteamVr = false)
     {
         _stretch = minutes <= 1 ? 1 : (minutes * 60 - DroopTotal) / AwakeTotal;
         _fast = fast;
         _logDir = logDir;
+        _useSteamVr = useSteamVr;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -92,10 +95,17 @@ sealed class Eyelids : Window
         Content = root;
         EventHandler tick = (_, _) => Tick();
         CompositionTarget.Rendering += tick;
-        Loaded += (_, _) => ShowSecondaryLids();
+        Loaded += (_, _) =>
+        {
+            ShowSecondaryLids();
+            if (!_useSteamVr) return;
+            _steamVr = SteamVrEyelids.TryCreate(Log, out bool busy);
+            if (busy) Close();
+        };
         Closed += (_, _) =>
         {
             CompositionTarget.Rendering -= tick;
+            _steamVr?.Dispose();
             foreach (var display in _secondary) display.Window.Close();
         };
     }
@@ -123,6 +133,16 @@ sealed class Eyelids : Window
         uint input = LastInput();
         bool touched = input != _lastInput;
         _lastInput = input;
+        if (_steamVr != null)
+        {
+            if (!_steamVr.Poll(out bool vrTouched))
+            {
+                Log("SteamVR exit");
+                Close();
+                return;
+            }
+            touched |= vrTouched;
+        }
         double t = now - _phaseStart;
 
         if (_goodNight)
@@ -144,7 +164,7 @@ sealed class Eyelids : Window
             else
             {
                 double p = Math.Clamp((t - awake) / droop, 0, 1);
-                double nod = 0.05 * Math.Sin(t * 2.6) * Math.Sin(p * Math.PI);
+                double nod = _steamVr == null ? 0.05 * Math.Sin(t * 2.6) * Math.Sin(p * Math.PI) : 0;
                 _closed = Math.Clamp(rest + (1 - rest) * Math.Pow(p, 1.4) + nod, 0, 1);
                 if (p >= 1) Say("すぴー…", now + 0.2);
                 if (touched && _closed > WakeThreshold) Wake(now);
@@ -153,7 +173,14 @@ sealed class Eyelids : Window
         }
 
         if (now > _bubbleUntil) _bubble.Visibility = Visibility.Hidden;
-        Draw();
+        var opening = LidOpening.Create(_closed, _steamVr != null);
+        Draw(opening);
+        if (_steamVr != null && !_steamVr.Present(opening, Height, _bubble.Visibility == Visibility.Visible ? _text.Text : null))
+        {
+            Log("SteamVR overlay lost");
+            Close();
+            return;
+        }
         if (now - _lastLog > 0.5) { _lastLog = now; Log($"t={now:F1} closed={_closed:F2} wakes={_wakes}"); }
     }
 
@@ -171,7 +198,7 @@ sealed class Eyelids : Window
             _phaseStart = now;
         }
         Log($"WAKE {_wakes} {_text.Text} t={now:F0}");
-        Snap($"wake{_wakes}{(_goodNight ? "-end" : "")}");
+        if (_steamVr == null) Snap($"wake{_wakes}{(_goodNight ? "-end" : "")}");
     }
 
     void GoodNight(double now)
@@ -229,10 +256,10 @@ sealed class Eyelids : Window
         SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x20 | 0x80 | 0x80000 | 0x8000000);
     }
 
-    void Draw()
+    void Draw(LidOpening opening)
     {
-        _lids.Draw(_closed);
-        foreach (var display in _secondary) display.Lids.Draw(_closed);
+        _lids.Draw(opening);
+        foreach (var display in _secondary) display.Lids.Draw(opening);
     }
 
     static double Smooth(double x) { x = Math.Clamp(x, 0, 1); return x * x * (3 - 2 * x); }
@@ -270,6 +297,19 @@ sealed class Eyelids : Window
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
 }
 
+readonly record struct LidOpening(double Closed, double Open, double Scale, double Soft)
+{
+    public double VerticalGap => Open * Scale;
+
+    public static LidOpening Create(double closed, bool vr)
+    {
+        double vertical = vr ? closed + 0.2 * closed * (1 - closed) : closed;
+        double t = Math.Clamp(closed / 0.8, 0, 1);
+        double scale = vr ? 1 - 0.72 * t * t * (3 - 2 * t) : 1;
+        return new(closed, (1 - vertical) * 1.5, scale, 9 * Math.Min(1, vertical * 8) * scale);
+    }
+}
+
 sealed class LidSurface : Grid
 {
     readonly Path[] _top = new Path[3], _bottom = new Path[3];
@@ -288,14 +328,14 @@ sealed class LidSurface : Grid
         }
     }
 
-    public void Draw(double closed)
+    public void Draw(LidOpening opening)
     {
-        double w = ActualWidth, h = ActualHeight, meet = h * 0.6, open = (1 - closed) * 1.5;
+        double w = ActualWidth, h = ActualHeight, meet = h * 0.6, open = opening.VerticalGap;
         for (int n = 0; n < 3; n++)
         {
             // 開ききったときは、ふちも画面の外に出す
             // 閉じきったときは、境界のアンチエイリアスで下の画面が透けないようにする。
-            double soft = (2 - n) * 9 * Math.Min(1, closed * 8) + (closed == 1 ? 1 : 0);
+            double soft = (2 - n) * opening.Soft + (opening.Closed == 1 ? 1 : 0);
             _top[n].Data = Lid(w, -2, meet - open * meet + soft, meet - Math.Max(0, open - 0.5) * meet + soft);
             double low = h - meet;
             _bottom[n].Data = Lid(w, h + 2, meet + open * low - soft, meet + Math.Max(0, open - 0.5) * low - soft);
